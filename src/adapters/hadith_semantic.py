@@ -1069,6 +1069,169 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
     def _chunked(self, items: list[str], size: int) -> list[list[str]]:
         return [items[index : index + size] for index in range(0, len(items), size)]
 
+    def ingest(self, data: TransformedGraph) -> object:
+        """Ingest transformed hadith data into Neo4j.
+
+        Batch inserts nodes and relationships using UNWIND queries.
+        Requires NEO4J_URI, NEO4J_USERNAME, and NEO4J_PASSWORD environment variables.
+        """
+        if not self.validate(data):
+            raise ValueError("Invalid transformed payload for Neo4j ingestion.")
+
+        if GraphDatabase is None:
+            raise RuntimeError(
+                "neo4j Python driver is required for ingestion. Install `neo4j`."
+            )
+
+        neo4j_uri = os.getenv("NEO4J_URI")
+        neo4j_user = os.getenv("NEO4J_USERNAME") or os.getenv("NEO4J_USER")
+        neo4j_password = os.getenv("NEO4J_PASSWORD")
+        neo4j_database = os.getenv("NEO4J_DATABASE", "neo4j")
+
+        if not neo4j_uri or not neo4j_user or not neo4j_password:
+            raise RuntimeError(
+                "Missing Neo4j connection settings. Set NEO4J_URI, "
+                + "NEO4J_USERNAME (or NEO4J_USER), and NEO4J_PASSWORD."
+            )
+
+        def cypher_identifier(value: str) -> str:
+            if not _SAFE_CYPHER_IDENTIFIER.match(value):
+                raise ValueError(f"Unsafe Cypher identifier: {value}")
+            return value
+
+        def serialize_property(value: object) -> object:
+            if isinstance(value, datetime):
+                return value.isoformat()
+            if isinstance(value, (str, int, float, bool)):
+                return value
+            if isinstance(value, list):
+                if all(isinstance(item, (str, int, float, bool)) for item in value):
+                    return value
+                return json.dumps(value, ensure_ascii=False, sort_keys=True)
+            if isinstance(value, dict):
+                return json.dumps(value, ensure_ascii=False, sort_keys=True)
+            return str(value)
+
+        def serialize_properties(properties: object) -> dict[str, object]:
+            if not isinstance(properties, dict):
+                return {}
+            return {
+                key: serialize_property(value)
+                for key, value in properties.items()
+                if value is not None
+            }
+
+        def chunk_records(
+            items: list[dict[str, object]],
+        ) -> list[list[dict[str, object]]]:
+            return [
+                items[index : index + _BATCH_SIZE]
+                for index in range(0, len(items), _BATCH_SIZE)
+            ]
+
+        node_batches: dict[tuple[str, ...], list[dict[str, object]]] = {}
+        for node in cast(list[GraphNode], data.get("nodes", [])):
+            node_id = node.get("id")
+            labels = node.get("labels")
+            properties = serialize_properties(node.get("properties"))
+            if not isinstance(node_id, str) or not isinstance(labels, list):
+                continue
+            label_tuple = tuple(label for label in labels if isinstance(label, str))
+            if not label_tuple:
+                continue
+            node_batches.setdefault(label_tuple, []).append(
+                {"id": node_id, "properties": properties}
+            )
+
+        relationship_batches: dict[str, list[dict[str, object]]] = {}
+        raw_relationships = cast(
+            list[GraphRelationship], data.get("relationships", data.get("edges", []))
+        )
+        for relationship in raw_relationships:
+            rel_type = relationship.get("type")
+            start_node = relationship.get("start_node")
+            end_node = relationship.get("end_node")
+            if (
+                not isinstance(rel_type, str)
+                or not isinstance(start_node, str)
+                or not isinstance(end_node, str)
+            ):
+                continue
+            relationship_batches.setdefault(rel_type, []).append(
+                {
+                    "start_node": start_node,
+                    "end_node": end_node,
+                    "properties": serialize_properties(relationship.get("properties")),
+                }
+            )
+
+        nodes_processed = 0
+        relationships_processed = 0
+        node_batches_count = 0
+        relationship_batches_count = 0
+
+        driver = None
+        try:
+            driver = GraphDatabase.driver(neo4j_uri, auth=(neo4j_user, neo4j_password))
+            driver.verify_connectivity()
+
+            with driver.session(database=neo4j_database) as session:
+                for labels, rows in node_batches.items():
+                    cypher_labels = "".join(
+                        f":{cypher_identifier(label)}" for label in labels
+                    )
+                    query = (
+                        f"UNWIND $rows AS row "
+                        f"MERGE (node{cypher_labels} {{node_id: row.id}}) "
+                        "SET node += row.properties"
+                    )
+                    for batch in chunk_records(rows):
+                        self._execute_batch(session, cast(LiteralString, query), batch)
+                        nodes_processed += len(batch)
+                        node_batches_count += 1
+
+                for rel_type, rows in relationship_batches.items():
+                    query = (
+                        "UNWIND $rows AS row "
+                        "MATCH (start_node {node_id: row.start_node}) "
+                        "MATCH (end_node {node_id: row.end_node}) "
+                        f"MERGE (start_node)-[rel:{cypher_identifier(rel_type)}]->(end_node) "
+                        "SET rel += row.properties"
+                    )
+                    for batch in chunk_records(rows):
+                        self._execute_batch(session, cast(LiteralString, query), batch)
+                        relationships_processed += len(batch)
+                        relationship_batches_count += 1
+        except Neo4jError as exc:
+            raise RuntimeError(f"Neo4j ingestion failed: {exc}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"Neo4j connection failed: {exc}") from exc
+        finally:
+            if driver is not None:
+                driver.close()
+
+        return {
+            "database": neo4j_database,
+            "nodes_processed": nodes_processed,
+            "relationships_processed": relationships_processed,
+            "node_batches": node_batches_count,
+            "relationship_batches": relationship_batches_count,
+        }
+
+    def _execute_batch(
+        self, session: _Neo4jTransaction, query: str, batch: list[dict[str, object]]
+    ) -> None:
+        """Execute a batch of records using the provided session."""
+        if not batch:
+            return
+        try:
+            if hasattr(session, "execute_write"):
+                session.execute_write(lambda tx: tx.run(query, rows=batch))
+            else:
+                session.run(query, rows=batch)
+        except Exception as exc:
+            raise RuntimeError(f"Batch execution failed: {exc}") from exc
+
     def close(self) -> None:
         self.session.close()
 
