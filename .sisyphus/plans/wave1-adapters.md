@@ -33,7 +33,7 @@
   - Handle pagination for 34,458 hadiths
   - Evidence: Can fetch sample hadith with all properties
 
-- [ ] **T1.3**: Build RDF to Property Graph transformer
+- [x] **T1.3**: Build RDF to Property Graph transformer
   - Map SH ontology classes to unified schema:
     - `sh:Hadith` → `:Hadith`
     - `sh:Narrator` → `:Person:Narrator`
@@ -142,7 +142,7 @@
   - Indexes for query performance
   - Evidence: Schema applied successfully
 
-- [ ] **T4.3**: Document property mappings
+- [x] **T4.3**: Document property mappings
   - File: `docs/ontology-mappings.md`
   - Table: source property → unified property
   - Evidence: Documentation complete

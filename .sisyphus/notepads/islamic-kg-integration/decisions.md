@@ -2,3 +2,6 @@
 - The unified ontology keeps OWL 2 DL compatibility by using simple class hierarchies plus limited owl:unionOf ranges only where a rule may derive from either QuranVerse or Hadith.
 - The adapter foundation uses constructor-injected provenance fields (`source_url`, `source_license`, `ingestion_date`) so every concrete adapter can enforce attribution consistently while staying source-agnostic.
 - config/neo4j-schema.cypher uses Neo4j 5 CREATE ... IF NOT EXISTS DDL so repeated schema application stays idempotent without redundant secondary indexes on unique-key properties.
+- The SemanticHadith transformer keeps graph transformation separate from Neo4j ingestion by returning a neutral `nodes`/`relationships` payload with per-node provenance and normalized source property bags.
+- The transformer enriches only scoped resources discovered through narrator-chain, topic, chapter, book, and collection links, which prevents unrelated linked hadith records from leaking into a sample transform.
+- SemanticHadith transform keeps Neo4j insertion out of scope and now limits emitted edge types to the requested hadith-chain-topic mappings while still preserving collection nodes discovered during RDF enrichment.

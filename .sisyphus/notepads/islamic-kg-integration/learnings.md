@@ -3,3 +3,6 @@
 - `src/adapters/base.py` now provides a generic `BaseAdapter[RawDataT, TransformedDataT]` with provenance metadata, a default validation hook, and ISO-8601 provenance export for future ingestion modules.
 - `tests/test_base_adapter.py` uses a minimal concrete subclass to verify the expected fetch-transform-ingest lifecycle without introducing any real adapter implementation yet.
 - config/neo4j-schema.cypher groups DDL by Hadith, Quran, People, and Concepts, relying on uniqueness constraints for identifier lookups and adding only workload-specific indexes for grade, generation, and root.
+- `src/adapters/hadith_semantic.py` now materializes SemanticHadith SPARQL rows into an RDFLib graph first, then maps scoped RDF resources into property-graph nodes and relationships so the adapter stays ontology-driven and avoids hardcoded IRIs.
+- SemanticHadith multilingual literals often arrive as `@ar`, `@en`, and `@ur`; placeholder values like `0@en` need cleaning before mapping unified text properties.
+- `src/adapters/hadith_semantic.py` now emits snake_case graph properties, carries multilingual `*_by_language` maps for hadith/topic/name fields, and exposes an `edges` alias alongside `relationships` for Neo4j-ready ingestion payloads.
