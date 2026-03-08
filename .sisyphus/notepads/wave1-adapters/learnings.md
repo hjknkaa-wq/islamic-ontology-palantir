@@ -10,3 +10,4 @@
 
 - `QuranicCorpusAdapter.transform()` enforces canonical coverage counts, so small-fixture tests must override `expected_verse_count` and `expected_word_counts` to isolate transformation behavior.
 - `normalize_arabic()` strips Quranic diacritics, including dagger alif, so normalized expectations should prefer bare consonantal forms such as `وكتب`.
+- 2026-03-09: `CrossReferenceLinker` can safely reuse `QuranReferenceExtractor` outputs if it validates `(surah, ayah)` pairs against indexed `QuranVerse` nodes and keeps ambiguous or missing-verse matches in an `unresolved_references` bucket instead of emitting broken edges.
