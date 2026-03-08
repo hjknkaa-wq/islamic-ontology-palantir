@@ -1,0 +1,5 @@
+-  uses RDF/XML with explicit domains, ranges, and inverse properties so  can load it directly for local validation.
+- src/ontology/unified.owl uses RDF/XML with explicit domains, ranges, and inverse properties so owlready2 can load it directly for local validation.
+- `src/adapters/base.py` now provides a generic `BaseAdapter[RawDataT, TransformedDataT]` with provenance metadata, a default validation hook, and ISO-8601 provenance export for future ingestion modules.
+- `tests/test_base_adapter.py` uses a minimal concrete subclass to verify the expected fetch-transform-ingest lifecycle without introducing any real adapter implementation yet.
+- config/neo4j-schema.cypher groups DDL by Hadith, Quran, People, and Concepts, relying on uniqueness constraints for identifier lookups and adding only workload-specific indexes for grade, generation, and root.

@@ -1,0 +1,3 @@
+- Local validation initially failed because  was not installed in the environment; installing  resolved validation.
+- Local validation initially failed because owlready2 was not installed in the environment; installing owlready2 resolved validation.
+- Local CLI verification could not execute cypher-shell because it is not installed in this environment; apply config/neo4j-schema.cypher in Neo4j Browser or a machine with cypher-shell available.

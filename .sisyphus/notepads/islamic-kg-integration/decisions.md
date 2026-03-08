@@ -1,0 +1,4 @@
+- The unified ontology keeps OWL 2 DL compatibility by using simple class hierarchies plus limited  ranges only where a rule may derive from either  or .
+- The unified ontology keeps OWL 2 DL compatibility by using simple class hierarchies plus limited owl:unionOf ranges only where a rule may derive from either QuranVerse or Hadith.
+- The adapter foundation uses constructor-injected provenance fields (`source_url`, `source_license`, `ingestion_date`) so every concrete adapter can enforce attribution consistently while staying source-agnostic.
+- config/neo4j-schema.cypher uses Neo4j 5 CREATE ... IF NOT EXISTS DDL so repeated schema application stays idempotent without redundant secondary indexes on unique-key properties.
