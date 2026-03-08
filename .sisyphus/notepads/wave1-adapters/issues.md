@@ -1,0 +1,2 @@
+- 2026-03-09: Repository documentation says 34,458 hadiths, but the live canonical text query currently returns 34,457 rows with bound hadith text.
+- 2026-03-09: Local `tests/test_hadith_semantic.py` expects future transform/Neo4j ingestion behavior, which is outside the current fetch-only task and causes `pytest` failures.

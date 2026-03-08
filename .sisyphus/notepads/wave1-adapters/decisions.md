@@ -1,0 +1,2 @@
+- 2026-03-09: Kept `SemanticHadithAdapter` fetch-only and left `ingest` unimplemented to match the task's explicit "Do NOT implement Neo4j ingestion yet" constraint.
+- 2026-03-09: Added RDFLib-backed `fetch_hadith_graph` plus requests fallback so sample RDF evidence can still be fetched even when `SPARQLWrapper` transport fails.

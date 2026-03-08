@@ -6,3 +6,4 @@
 - `src/adapters/hadith_semantic.py` now materializes SemanticHadith SPARQL rows into an RDFLib graph first, then maps scoped RDF resources into property-graph nodes and relationships so the adapter stays ontology-driven and avoids hardcoded IRIs.
 - SemanticHadith multilingual literals often arrive as `@ar`, `@en`, and `@ur`; placeholder values like `0@en` need cleaning before mapping unified text properties.
 - `src/adapters/hadith_semantic.py` now emits snake_case graph properties, carries multilingual `*_by_language` maps for hadith/topic/name fields, and exposes an `edges` alias alongside `relationships` for Neo4j-ready ingestion payloads.
+- src/adapters/hadith_semantic.py now batches Neo4j writes with UNWIND plus MERGE keyed by uri, groups rows by label set or relationship type, and serializes nested dict properties to JSON strings so transformed payload maps stay Neo4j-safe.

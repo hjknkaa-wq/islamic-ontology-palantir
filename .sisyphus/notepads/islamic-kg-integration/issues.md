@@ -2,3 +2,4 @@
 - Local validation initially failed because owlready2 was not installed in the environment; installing owlready2 resolved validation.
 - Local CLI verification could not execute cypher-shell because it is not installed in this environment; apply config/neo4j-schema.cypher in Neo4j Browser or a machine with cypher-shell available.
 - `pytest` from the standalone entrypoint used a different interpreter and failed to import `src`; `python -m pytest` succeeds in this workspace and is the reliable verification command here.
+- Live Neo4j ingestion could not be exercised in this environment because the required Neo4j env vars were not set; verification used a fake Neo4j driver and PYTHONPATH=. pytest.

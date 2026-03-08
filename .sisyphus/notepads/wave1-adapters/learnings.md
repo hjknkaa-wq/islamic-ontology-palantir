@@ -1,0 +1,4 @@
+- 2026-03-09: SemanticHadith's live endpoint works reliably with POSTed SPARQL queries and small `VALUES` batches; large GET URIs and large Virtuoso sorted windows fail.
+- 2026-03-09: Canonical hadith pagination is safer when split by collection prefixes (`IM`, `JT`, `SB`, `SD`, `SM`, `SN`) before applying `LIMIT`/`OFFSET`.
+- 2026-03-09: Keep SemanticHadith graph payloads backward-compatible by exposing `edges` as an alias of `relationships`, and support both `session.run` and `session.execute_write` in Neo4j ingestion for tests and real drivers.
+- 2026-03-09: Quran cross-reference extraction works best when Arabic-Indic digits are normalized first, named-surah aliases cover both English and Arabic spellings, and low-context numeric matches are kept with `needs_review=True` instead of being dropped.
