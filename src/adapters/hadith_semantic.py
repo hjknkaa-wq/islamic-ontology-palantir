@@ -31,17 +31,28 @@ LIMIT 100
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import deque
 from collections.abc import Iterable
-from dataclasses import dataclass
-from typing import cast
+from datetime import datetime
+import json
+import logging
+import os
+import re
+from typing import LiteralString, Protocol, cast
 import time
 
 import requests
-from rdflib import Graph, Literal, Namespace, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from .base import BaseAdapter
+
+try:
+    from neo4j import GraphDatabase
+    from neo4j.exceptions import Neo4jError
+except ImportError:  # pragma: no cover - handled during runtime validation.
+    GraphDatabase = None
+    Neo4jError = Exception
 
 try:
     from SPARQLWrapper import JSON as sparql_json
@@ -62,23 +73,19 @@ RelatedEntities = dict[str, list[EntityRecord]]
 FetchedPayload = dict[str, HadithPage | RelatedEntities]
 GraphNode = dict[str, object]
 GraphRelationship = dict[str, object]
-TransformedGraph = dict[str, list[dict[str, object]] | dict[str, str]]
+TransformedGraph = dict[str, object]
+
+logger = logging.getLogger(__name__)
+_BATCH_SIZE = 1000
+_SAFE_CYPHER_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-@dataclass(frozen=True)
-class ResourceSpec:
-    """Unified node-mapping definition for one RDF resource type."""
-
-    labels: tuple[str, ...]
-    kind: str
+class _Neo4jTransaction(Protocol):
+    def run(self, query: str, *, rows: list[dict[str, object]]) -> object: ...
 
 
 class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
-    """Fetch hadith records and related entities from SemanticHadith-V2.
-
-    The adapter only retrieves remote RDF/SPARQL data. Neo4j ingestion is kept
-    unimplemented on purpose for this task.
-    """
+    """Fetch paginated hadith rows and related entities from SemanticHadith-V2."""
 
     endpoint_url: str = "http://semantichadith.com/sparql/"
     ontology_prefix: str = "http://www.semantichadith.com/ontology/"
@@ -89,8 +96,8 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         endpoint_url: str | None = None,
         max_retries: int = 3,
         timeout: int = 30,
-        page_size: int = 1000,
-        detail_batch_size: int = 200,
+        page_size: int = 200,
+        detail_batch_size: int = 50,
         backoff_seconds: float = 1.5,
     ) -> None:
         super().__init__(
@@ -106,53 +113,349 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         self.session: requests.Session = requests.Session()
 
     def fetch_data(self) -> FetchedPayload:
-        """Fetch paginated hadith rows together with related entities."""
-
         return {
             "hadiths": self.fetch_all_hadiths(page_size=self.page_size),
             "related_entities": self.fetch_related_entities(page_size=self.page_size),
         }
 
     def transform(self, data: FetchedPayload) -> TransformedGraph:
-        """Convert SemanticHadith RDF resources into graph-ready node/edge payloads."""
+        nodes_by_id: dict[str, GraphNode] = {}
+        relationships: list[GraphRelationship] = []
+        relationship_keys: set[tuple[str, str, str, str]] = set()
 
-        graph = self._build_payload_graph(data)
-        scoped_uris = self._enrich_graph(graph, data)
-        hadith_scope = self._hadith_scope(data)
-
-        node_index: dict[str, GraphNode] = {}
-        for subject in self._iter_mapped_subjects(graph, scoped_uris):
-            if (
-                self._is_hadith_subject(graph, subject)
-                and str(subject) not in hadith_scope
-            ):
-                continue
-            node = self._build_node(graph, subject)
-            if node is not None:
-                node_index[str(subject)] = node
-
-        relationships = self._build_relationships(graph, data, node_index, hadith_scope)
-        nodes = sorted(node_index.values(), key=lambda node: cast(str, node["id"]))
-
-        return {
-            "metadata": {
-                **self.get_provenance(),
-                "source_name": "SemanticHadith-V2",
-                "adapter": self.__class__.__name__,
-            },
-            "nodes": nodes,
-            "relationships": relationships,
-            "edges": relationships,
+        hadiths = cast(HadithPage, data.get("hadiths", []))
+        related_entities = cast(RelatedEntities, data.get("related_entities", {}))
+        chains_by_uri = {
+            chain.get("chain", ""): chain
+            for chain in related_entities.get("chains", [])
+            if chain.get("chain")
         }
 
-    def ingest(self, data: TransformedGraph) -> object:
-        """Neo4j ingestion is intentionally out of scope for this task."""
+        for hadith in hadiths:
+            hadith_uri = cast(str, hadith["hadith"])
+            hadith_properties: dict[str, object] = {
+                "uri": hadith_uri,
+                "hadith_id": self._local_id(hadith_uri),
+                "provenance": self.get_provenance(),
+                "source_properties": {
+                    "sh_hadith_reference_no": hadith.get("reference_no"),
+                    "sh_hadith_grade": hadith.get("grade"),
+                    "sh_hadith_url": hadith.get("hadith_url"),
+                    "sh_hadith_types": hadith.get("types", []),
+                },
+            }
+            text_value, text_language = self._split_lang_value(
+                cast(str | None, hadith.get("text"))
+            )
+            if text_value is not None:
+                hadith_properties["text"] = text_value
+                hadith_properties["text_by_language"] = {
+                    text_language or "und": text_value
+                }
+                if text_language == "en":
+                    hadith_properties["english_text"] = text_value
+                elif text_language == "ar":
+                    hadith_properties["arabic_text"] = text_value
+            if hadith.get("reference_no"):
+                hadith_properties["reference_no"] = hadith["reference_no"]
+            if hadith.get("grade"):
+                hadith_properties["grade"] = hadith["grade"]
+            if hadith.get("hadith_url"):
+                hadith_properties["hadith_url"] = hadith["hadith_url"]
+            self._upsert_node(nodes_by_id, hadith_uri, ["Hadith"], hadith_properties)
 
-        raise NotImplementedError("Neo4j ingestion is not implemented yet.")
+        for narrator in related_entities.get("narrators", []):
+            narrator_uri = narrator.get("narrator")
+            chain_uri = narrator.get("chain")
+            hadith_uri = narrator.get("hadith")
+            segment_uri = narrator.get("segment")
+            if not narrator_uri or not chain_uri or not hadith_uri:
+                continue
+
+            narrator_properties: dict[str, object] = {
+                "uri": narrator_uri,
+                "narrator_id": narrator.get("narrator_id"),
+                "lineage": narrator.get("lineage"),
+                "generation": narrator.get("generation"),
+                "provenance": self.get_provenance(),
+                "source_properties": {
+                    f"sh_{key}": value for key, value in narrator.items()
+                },
+            }
+            self._apply_localized_property(
+                narrator_properties,
+                "name",
+                narrator.get("name"),
+                english_key="name",
+                arabic_key="arabic_name",
+            )
+            self._apply_localized_property(
+                narrator_properties,
+                "popular_name",
+                narrator.get("popular_name"),
+                english_key="popular_name",
+                arabic_key="arabic_name",
+            )
+            self._upsert_node(
+                nodes_by_id,
+                narrator_uri,
+                ["Person", "Narrator"],
+                narrator_properties,
+            )
+
+            self._upsert_node(
+                nodes_by_id,
+                chain_uri,
+                ["NarratorChain"],
+                {
+                    "uri": chain_uri,
+                    "chain_id": self._local_id(chain_uri),
+                    "provenance": self.get_provenance(),
+                },
+            )
+            self._append_relationship(
+                relationships,
+                relationship_keys,
+                "HAS_NARRATOR_CHAIN",
+                hadith_uri,
+                chain_uri,
+            )
+            chain_record = chains_by_uri.get(chain_uri, {})
+            self._append_relationship(
+                relationships,
+                relationship_keys,
+                "CONTAINS_NARRATOR",
+                chain_uri,
+                narrator_uri,
+                {
+                    "segment_uri": segment_uri,
+                    "sequence_no": chain_record.get("sequence_no")
+                    or narrator.get("sequence_no"),
+                },
+            )
+
+        for topic in related_entities.get("topics", []):
+            topic_uri = topic.get("topic")
+            hadith_uri = topic.get("hadith")
+            if not topic_uri or not hadith_uri:
+                continue
+
+            topic_properties: dict[str, object] = {
+                "uri": topic_uri,
+                "topic_id": self._local_id(topic_uri),
+                "topic_type": topic.get("topic_type"),
+                "provenance": self.get_provenance(),
+                "source_properties": {
+                    f"sh_{key}": value for key, value in topic.items()
+                },
+            }
+            self._apply_localized_property(
+                topic_properties,
+                "label",
+                topic.get("label"),
+                english_key="english_label",
+                arabic_key="arabic_label",
+            )
+            self._upsert_node(nodes_by_id, topic_uri, ["Concept"], topic_properties)
+            self._append_relationship(
+                relationships,
+                relationship_keys,
+                "DISCUSSES_TOPIC",
+                hadith_uri,
+                topic_uri,
+            )
+
+        for hadith in hadiths:
+            self._ingest_remote_graph(
+                nodes_by_id,
+                relationships,
+                relationship_keys,
+                cast(str, hadith["hadith"]),
+            )
+
+        transformed: TransformedGraph = {
+            "metadata": {
+                "source": "SemanticHadith-V2",
+                "source_url": self.source_url,
+                "source_license": self.source_license,
+                "ingestion_date": self.ingestion_date.isoformat(),
+            },
+            "nodes": list(nodes_by_id.values()),
+            "relationships": relationships,
+        }
+        transformed["edges"] = transformed["relationships"]
+        return transformed
+
+    def ingest(self, data: TransformedGraph) -> object:
+        if not self.validate(data):
+            raise ValueError("Invalid transformed payload for Neo4j ingestion.")
+
+        if GraphDatabase is None:
+            raise RuntimeError(
+                "neo4j Python driver is required for ingestion. Install `neo4j`."
+            )
+
+        neo4j_uri = os.getenv("NEO4J_URI")
+        neo4j_user = os.getenv("NEO4J_USERNAME") or os.getenv("NEO4J_USER")
+        neo4j_password = os.getenv("NEO4J_PASSWORD")
+        neo4j_database = os.getenv("NEO4J_DATABASE", "neo4j")
+
+        if not neo4j_uri or not neo4j_user or not neo4j_password:
+            raise RuntimeError(
+                "Missing Neo4j connection settings. Set NEO4J_URI, "
+                + "NEO4J_USERNAME (or NEO4J_USER), and NEO4J_PASSWORD."
+            )
+
+        def cypher_identifier(value: str) -> str:
+            if not _SAFE_CYPHER_IDENTIFIER.match(value):
+                raise ValueError(f"Unsafe Cypher identifier: {value}")
+            return value
+
+        def serialize_property(value: object) -> object:
+            if isinstance(value, datetime):
+                return value.isoformat()
+            if isinstance(value, (str, int, float, bool)):
+                return value
+            if isinstance(value, list):
+                if all(isinstance(item, (str, int, float, bool)) for item in value):
+                    return value
+                return json.dumps(value, ensure_ascii=False, sort_keys=True)
+            if isinstance(value, dict):
+                return json.dumps(value, ensure_ascii=False, sort_keys=True)
+            return str(value)
+
+        def serialize_properties(properties: object) -> dict[str, object]:
+            if not isinstance(properties, dict):
+                return {}
+            return {
+                key: serialize_property(value)
+                for key, value in properties.items()
+                if value is not None
+            }
+
+        def chunk_records(
+            items: list[dict[str, object]],
+        ) -> list[list[dict[str, object]]]:
+            return [
+                items[index : index + _BATCH_SIZE]
+                for index in range(0, len(items), _BATCH_SIZE)
+            ]
+
+        node_batches: dict[tuple[str, ...], list[dict[str, object]]] = {}
+        for node in cast(list[GraphNode], data.get("nodes", [])):
+            node_id = node.get("id")
+            labels = node.get("labels")
+            if not isinstance(node_id, str) or not isinstance(labels, list):
+                continue
+            label_tuple = tuple(label for label in labels if isinstance(label, str))
+            if not label_tuple:
+                continue
+            node_batches.setdefault(label_tuple, []).append(
+                {
+                    "id": node_id,
+                    "properties": serialize_properties(node.get("properties")),
+                }
+            )
+
+        relationship_batches: dict[str, list[dict[str, object]]] = {}
+        raw_relationships = cast(
+            list[GraphRelationship], data.get("relationships", data.get("edges", []))
+        )
+        for relationship in raw_relationships:
+            rel_type = relationship.get("type")
+            start_node = relationship.get("start_node")
+            end_node = relationship.get("end_node")
+            if (
+                not isinstance(rel_type, str)
+                or not isinstance(start_node, str)
+                or not isinstance(end_node, str)
+            ):
+                continue
+            relationship_batches.setdefault(rel_type, []).append(
+                {
+                    "start_node": start_node,
+                    "end_node": end_node,
+                    "properties": serialize_properties(relationship.get("properties")),
+                }
+            )
+
+        nodes_processed = 0
+        relationships_processed = 0
+        node_batches_count = 0
+        relationship_batches_count = 0
+
+        logger.info(
+            "Starting SemanticHadith Neo4j ingestion: %s nodes, %s relationships",
+            sum(len(rows) for rows in node_batches.values()),
+            sum(len(rows) for rows in relationship_batches.values()),
+        )
+
+        driver = None
+        try:
+            driver = GraphDatabase.driver(neo4j_uri, auth=(neo4j_user, neo4j_password))
+            driver.verify_connectivity()
+
+            with driver.session(database=neo4j_database) as session:
+                for labels, rows in node_batches.items():
+                    cypher_labels = "".join(
+                        f":{cypher_identifier(label)}" for label in labels
+                    )
+                    query = (
+                        f"UNWIND $rows AS row "
+                        f"MERGE (node{cypher_labels} {{uri: row.id}}) "
+                        "SET node += row.properties"
+                    )
+                    for batch in chunk_records(rows):
+                        self._execute_batch(session, cast(LiteralString, query), batch)
+                        nodes_processed += len(batch)
+                        node_batches_count += 1
+                        logger.info(
+                            "Ingested node batch %s for labels %s (%s rows)",
+                            node_batches_count,
+                            ":".join(labels),
+                            len(batch),
+                        )
+
+                for rel_type, rows in relationship_batches.items():
+                    query = (
+                        "UNWIND $rows AS row "
+                        "MATCH (start_node {uri: row.start_node}) "
+                        "MATCH (end_node {uri: row.end_node}) "
+                        f"MERGE (start_node)-[rel:{cypher_identifier(rel_type)}]->(end_node) "
+                        "SET rel += row.properties"
+                    )
+                    for batch in chunk_records(rows):
+                        self._execute_batch(session, cast(LiteralString, query), batch)
+                        relationships_processed += len(batch)
+                        relationship_batches_count += 1
+                        logger.info(
+                            "Ingested relationship batch %s for type %s (%s rows)",
+                            relationship_batches_count,
+                            rel_type,
+                            len(batch),
+                        )
+        except Neo4jError as exc:
+            raise RuntimeError(f"Neo4j ingestion failed: {exc}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"Neo4j connection failed: {exc}") from exc
+        finally:
+            if driver is not None:
+                driver.close()
+
+        logger.info(
+            "Completed SemanticHadith Neo4j ingestion: %s nodes, %s relationships",
+            nodes_processed,
+            relationships_processed,
+        )
+        return {
+            "database": neo4j_database,
+            "nodes_processed": nodes_processed,
+            "relationships_processed": relationships_processed,
+            "node_batches": node_batches_count,
+            "relationship_batches": relationship_batches_count,
+        }
 
     def fetch_hadith_count(self) -> int:
-        """Return the number of canonical hadith rows with textual content."""
-
         query = f"""
         PREFIX hadith: <{self.ontology_prefix}>
         SELECT (COUNT(DISTINCT ?hadith) AS ?count)
@@ -168,6 +471,22 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
             return 0
         return int(bindings[0]["count"]["value"])
 
+    def fetch_collection_prefixes(self) -> list[str]:
+        query = f"""
+        PREFIX hadith: <{self.ontology_prefix}>
+        SELECT DISTINCT ?prefix
+        WHERE {{
+          ?hadith a hadith:Hadith .
+          OPTIONAL {{ ?hadith hadith:fullHadithText ?full_text . }}
+          OPTIONAL {{ ?hadith hadith:hasHadithText/hadith:hadithText ?nested_text . }}
+          FILTER(BOUND(?full_text) || BOUND(?nested_text))
+          BIND(STRAFTER(STR(?hadith), "{self.ontology_prefix}") AS ?local_id)
+          BIND(SUBSTR(?local_id, 1, 2) AS ?prefix)
+        }}
+        ORDER BY ?prefix
+        """
+        return [row["prefix"]["value"] for row in self._run_select(query)]
+
     def fetch_hadith_page(
         self,
         *,
@@ -175,8 +494,6 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         offset: int = 0,
         collection_prefix: str | None = None,
     ) -> HadithPage:
-        """Fetch one page of hadith rows ordered by URI."""
-
         page_limit = limit or self.page_size
         hadith_uris = self._fetch_hadith_uris(
             limit=page_limit,
@@ -211,12 +528,11 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         return page
 
     def fetch_all_hadiths(self, *, page_size: int | None = None) -> HadithPage:
-        """Fetch all hadiths with LIMIT/OFFSET pagination.
+        """Fetch the canonical text-bearing hadith corpus with paginated partitions.
 
-        Repository documentation cites 34,458 hadiths; the live endpoint currently
-        returns 34,457 text-bearing hadith rows for this canonical text query.
-        This method paginates until the endpoint returns an empty page and splits
-        requests by collection prefix to stay below Virtuoso's sorted TOP limit.
+        Repository docs cite 34,458 hadiths. The live endpoint currently returns
+        34,457 hadiths for this canonical text query, so pagination continues
+        until all partition pages are exhausted.
         """
 
         limit = page_size or self.page_size
@@ -239,32 +555,12 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
 
         return collected
 
-    def fetch_collection_prefixes(self) -> list[str]:
-        """Return stable hadith collection prefixes used for partitioned pagination."""
-
-        query = f"""
-        PREFIX hadith: <{self.ontology_prefix}>
-        SELECT DISTINCT ?prefix
-        WHERE {{
-          ?hadith a hadith:Hadith .
-          OPTIONAL {{ ?hadith hadith:fullHadithText ?full_text . }}
-          OPTIONAL {{ ?hadith hadith:hasHadithText/hadith:hadithText ?nested_text . }}
-          FILTER(BOUND(?full_text) || BOUND(?nested_text))
-          BIND(STRAFTER(STR(?hadith), "{self.ontology_prefix}") AS ?local_id)
-          BIND(SUBSTR(?local_id, 1, 2) AS ?prefix)
-        }}
-        ORDER BY ?prefix
-        """
-        return [row["prefix"]["value"] for row in self._run_select(query)]
-
     def fetch_related_entities(
         self,
         *,
         hadith_uri: str | None = None,
         page_size: int | None = None,
     ) -> RelatedEntities:
-        """Fetch narrator, topic, and chain records for one hadith or all hadiths."""
-
         limit = page_size or self.page_size
         return {
             "narrators": self.fetch_narrators(hadith_uri=hadith_uri, page_size=limit),
@@ -278,8 +574,6 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         hadith_uri: str | None = None,
         page_size: int | None = None,
     ) -> list[EntityRecord]:
-        """Fetch narrator entities linked through narrator chains."""
-
         limit = page_size or self.page_size
         hadith_filter = self._hadith_filter(hadith_uri)
         query = f"""
@@ -309,8 +603,6 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         hadith_uri: str | None = None,
         page_size: int | None = None,
     ) -> list[EntityRecord]:
-        """Fetch topic resources linked by `hadith:discussesTopic`."""
-
         limit = page_size or self.page_size
         hadith_filter = self._hadith_filter(hadith_uri)
         query = f"""
@@ -334,8 +626,6 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         hadith_uri: str | None = None,
         page_size: int | None = None,
     ) -> list[EntityRecord]:
-        """Fetch narrator chains and segment ordering for hadiths."""
-
         limit = page_size or self.page_size
         hadith_filter = self._hadith_filter(hadith_uri)
         query = f"""
@@ -358,8 +648,6 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         return self._paginate_records(query, page_size=limit)
 
     def fetch_hadith_graph(self, hadith_uri: str) -> Graph:
-        """Fetch one hadith with its immediate linked RDF nodes as an RDFLib graph."""
-
         query = f"""
         PREFIX hadith: <{self.ontology_prefix}>
         CONSTRUCT {{
@@ -374,669 +662,239 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         return self._run_construct(query)
 
     def validate(self, data: TransformedGraph | None) -> bool:
-        """Validate transformed graph payload shape and provenance fields."""
-
         if not super().validate(data):
             return False
         if not isinstance(data, dict):
             return False
-        return "nodes" in data and "relationships" in data and "metadata" in data
-
-    def _build_payload_graph(self, data: FetchedPayload) -> Graph:
-        graph = Graph()
-        sh = Namespace(self.ontology_prefix)
-        graph.bind("sh", sh)
-        graph.bind("rdf", RDF)
-
-        hadith_rows = cast(HadithPage, data.get("hadiths", []))
-        for row in hadith_rows:
-            hadith_uri = row.get("hadith")
-            if not isinstance(hadith_uri, str):
-                continue
-
-            hadith_ref = URIRef(hadith_uri)
-            graph.add((hadith_ref, RDF.type, sh.Hadith))
-            graph.add((hadith_ref, sh.hadithID, Literal(self._local_name(hadith_ref))))
-
-            reference_no = row.get("reference_no")
-            if isinstance(reference_no, str) and reference_no.strip():
-                graph.add(
-                    (hadith_ref, sh.hadithReferenceNo, Literal(reference_no.strip()))
-                )
-
-            grade = row.get("grade")
-            if isinstance(grade, str) and grade.strip():
-                graph.add((hadith_ref, sh.hadithGrade, Literal(grade.strip())))
-
-            hadith_url = row.get("hadith_url")
-            if isinstance(hadith_url, str) and hadith_url.strip():
-                graph.add((hadith_ref, sh.hadithURL, Literal(hadith_url.strip())))
-
-            text = row.get("text")
-            if isinstance(text, str) and text:
-                graph.add(
-                    (hadith_ref, sh.fullHadithText, self._literal_from_value(text))
-                )
-
-            types = row.get("types")
-            if isinstance(types, list):
-                for type_uri in types:
-                    if type_uri.strip():
-                        graph.add(
-                            (hadith_ref, sh.hasHadithType, URIRef(type_uri.strip()))
-                        )
-
-        related_entities = cast(RelatedEntities, data.get("related_entities", {}))
-        self._add_narrator_triples(graph, related_entities.get("narrators", []))
-        self._add_topic_triples(graph, related_entities.get("topics", []))
-        self._add_chain_triples(graph, related_entities.get("chains", []))
-        return graph
-
-    def _add_narrator_triples(self, graph: Graph, rows: list[EntityRecord]) -> None:
-        sh = Namespace(self.ontology_prefix)
-
-        for row in rows:
-            hadith_uri = row.get("hadith")
-            chain_uri = row.get("chain")
-            segment_uri = row.get("segment")
-            narrator_uri = row.get("narrator")
-
-            if not hadith_uri or not chain_uri or not narrator_uri:
-                continue
-
-            hadith_ref = URIRef(hadith_uri)
-            chain_ref = URIRef(chain_uri)
-            narrator_ref = URIRef(narrator_uri)
-            graph.add((hadith_ref, sh.hasNarratorChain, chain_ref))
-            graph.add((chain_ref, RDF.type, sh.NarratorChain))
-            graph.add((narrator_ref, RDF.type, sh.HadithNarrator))
-
-            if segment_uri:
-                segment_ref = URIRef(segment_uri)
-                graph.add((chain_ref, sh.hasNarratorSegment, segment_ref))
-                graph.add((segment_ref, sh.refersToNarrator, narrator_ref))
-
-            for key, predicate in {
-                "narrator_id": sh.narratorID,
-                "name": sh.name,
-                "popular_name": sh.popularName,
-                "lineage": sh.lineage,
-                "generation": sh.generation,
-            }.items():
-                value = row.get(key)
-                if value:
-                    graph.add(
-                        (narrator_ref, predicate, self._literal_from_value(value))
-                    )
-
-    def _add_topic_triples(self, graph: Graph, rows: list[EntityRecord]) -> None:
-        sh = Namespace(self.ontology_prefix)
-
-        for row in rows:
-            hadith_uri = row.get("hadith")
-            topic_uri = row.get("topic")
-            if not hadith_uri or not topic_uri:
-                continue
-
-            hadith_ref = URIRef(hadith_uri)
-            topic_ref = URIRef(topic_uri)
-            graph.add((hadith_ref, sh.discussesTopic, topic_ref))
-            graph.add((topic_ref, RDF.type, sh.Topic))
-
-            label = row.get("label")
-            if label:
-                graph.add((topic_ref, sh.label, self._literal_from_value(label)))
-
-    def _add_chain_triples(self, graph: Graph, rows: list[EntityRecord]) -> None:
-        sh = Namespace(self.ontology_prefix)
-
-        for row in rows:
-            hadith_uri = row.get("hadith")
-            chain_uri = row.get("chain")
-            if not hadith_uri or not chain_uri:
-                continue
-
-            hadith_ref = URIRef(hadith_uri)
-            chain_ref = URIRef(chain_uri)
-            graph.add((hadith_ref, sh.hasNarratorChain, chain_ref))
-            graph.add((chain_ref, RDF.type, sh.NarratorChain))
-
-            graph.add((chain_ref, sh.chainID, Literal(self._local_name(chain_ref))))
-
-            root_segment = row.get("root_segment")
-            if root_segment:
-                graph.add((chain_ref, sh.hasRootNarratorSegment, URIRef(root_segment)))
-
-            segment_uri = row.get("segment")
-            if segment_uri:
-                segment_ref = URIRef(segment_uri)
-                graph.add((chain_ref, sh.hasNarratorSegment, segment_ref))
-
-                sequence_no = row.get("sequence_no")
-                if sequence_no:
-                    graph.add((segment_ref, sh.sequenceNo, Literal(sequence_no)))
-
-                narrator_uri = row.get("narrator")
-                if narrator_uri:
-                    narrator_ref = URIRef(narrator_uri)
-                    graph.add((segment_ref, sh.refersToNarrator, narrator_ref))
-                    graph.add((narrator_ref, RDF.type, sh.HadithNarrator))
-
-                next_segment = row.get("next_segment")
-                if next_segment:
-                    graph.add((segment_ref, sh.precedes, URIRef(next_segment)))
-
-    def _enrich_graph(self, graph: Graph, data: FetchedPayload) -> set[str]:
-        queue = self._seed_resource_uris(graph, data)
-        seen: set[str] = set()
-
-        while queue:
-            resource_uri = queue.pop()
-            if resource_uri in seen:
-                continue
-            seen.add(resource_uri)
-
-            try:
-                resource_graph = self.fetch_hadith_graph(resource_uri)
-            except RuntimeError:
-                continue
-
-            graph += resource_graph
-
-            for discovered_uri in self._discover_resource_uris(resource_graph):
-                if discovered_uri not in seen:
-                    queue.add(discovered_uri)
-
-        return seen
-
-    def _seed_resource_uris(self, graph: Graph, data: FetchedPayload) -> set[str]:
-        queue = {
-            str(subject)
-            for subject in graph.subjects(RDF.type, None)
-            if isinstance(subject, URIRef)
-        }
-
-        hadith_rows = cast(HadithPage, data.get("hadiths", []))
-        for row in hadith_rows:
-            hadith_uri = row.get("hadith")
-            if isinstance(hadith_uri, str) and hadith_uri.startswith(
-                self.ontology_prefix
-            ):
-                queue.add(hadith_uri)
-
-        return queue
-
-    def _discover_resource_uris(self, graph: Graph) -> set[str]:
-        sh = Namespace(self.ontology_prefix)
-        allowed_predicates = {
-            sh.hasNarratorChain,
-            sh.hasNarratorSegment,
-            sh.hasRootNarratorSegment,
-            sh.refersToNarrator,
-            sh.discussesTopic,
-            sh.isPartOfChapter,
-            sh.isPartOfBook,
-            sh.isPartOfCollection,
-            sh.isPartOfHadith,
-            sh.precedes,
-        }
-        discovered: set[str] = set()
-
-        for _subject, predicate, obj in graph:
-            if predicate not in allowed_predicates or not isinstance(obj, URIRef):
-                continue
-            obj_uri = str(obj)
-            if obj_uri.startswith(self.ontology_prefix):
-                discovered.add(obj_uri)
-
-        return discovered
-
-    def _iter_mapped_subjects(
-        self, graph: Graph, scoped_uris: set[str]
-    ) -> list[URIRef]:
-        subjects: set[URIRef] = set()
-        for rdf_type in self._resource_specs().keys():
-            for subject in graph.subjects(RDF.type, rdf_type):
-                if isinstance(subject, URIRef) and str(subject) in scoped_uris:
-                    subjects.add(subject)
-        return sorted(subjects, key=str)
-
-    def _build_node(self, graph: Graph, subject: URIRef) -> GraphNode | None:
-        resource_spec = self._resource_spec_for_subject(graph, subject)
-        if resource_spec is None:
-            return None
-
-        properties = self._map_node_properties(graph, subject, resource_spec.kind)
-        properties["source_properties"] = self._extract_source_properties(
-            graph, subject
+        if "hadiths" in data and "related_entities" in data:
+            return True
+        return (
+            "nodes" in data
+            and ("relationships" in data or "edges" in data)
+            and "metadata" in data
         )
-        properties["provenance"] = self.get_provenance()
 
-        return {
-            "id": str(subject),
-            "labels": list(resource_spec.labels),
-            "properties": properties,
-        }
-
-    def _build_relationships(
+    def _ingest_remote_graph(
         self,
-        graph: Graph,
-        data: FetchedPayload,
-        node_index: dict[str, GraphNode],
-        hadith_scope: set[str],
-    ) -> list[GraphRelationship]:
-        relationships: list[GraphRelationship] = []
-        seen: set[tuple[str, str, str]] = set()
-        sh = Namespace(self.ontology_prefix)
+        nodes_by_id: dict[str, GraphNode],
+        relationships: list[GraphRelationship],
+        relationship_keys: set[tuple[str, str, str, str]],
+        root_uri: str,
+    ) -> None:
+        pending: deque[str] = deque([root_uri])
+        visited: set[str] = set()
 
-        for hadith in graph.subjects(RDF.type, sh.Hadith):
-            if not isinstance(hadith, URIRef):
+        while pending:
+            current_uri = pending.popleft()
+            if current_uri in visited:
                 continue
+            visited.add(current_uri)
 
-            hadith_id = str(hadith)
-            if hadith_id not in hadith_scope or hadith_id not in node_index:
-                continue
-            for chain in graph.objects(hadith, sh.hasNarratorChain):
-                if not isinstance(chain, URIRef) or str(chain) not in node_index:
+            graph = self.fetch_hadith_graph(current_uri)
+            for subject, predicate, obj in graph:
+                if not isinstance(subject, URIRef):
                     continue
-                relationships.append(
-                    self._relationship(
-                        seen, "HAS_NARRATOR_CHAIN", hadith_id, str(chain)
-                    )
+
+                subject_uri = str(subject)
+                self._upsert_node(
+                    nodes_by_id,
+                    subject_uri,
+                    self._labels_for_uri(subject_uri),
+                    {"uri": subject_uri, "provenance": self.get_provenance()},
                 )
 
-            collection_uri = self._collection_uri_for_hadith(graph, hadith)
-            if collection_uri is not None and collection_uri in node_index:
-                relationships.append(
-                    self._relationship(
-                        seen, "FROM_COLLECTION", hadith_id, collection_uri
+                if predicate == RDF.type and isinstance(obj, URIRef):
+                    self._upsert_node(
+                        nodes_by_id,
+                        subject_uri,
+                        [self._class_label(str(obj))],
+                        {"uri": subject_uri},
                     )
-                )
-
-            for topic in graph.objects(hadith, sh.discussesTopic):
-                if not isinstance(topic, URIRef) or str(topic) not in node_index:
                     continue
-                relationships.append(
-                    self._relationship(seen, "DISCUSSES_TOPIC", hadith_id, str(topic))
+
+                if isinstance(obj, Literal):
+                    self._apply_graph_literal(
+                        nodes_by_id, subject_uri, str(predicate), obj
+                    )
+                    continue
+
+                if not isinstance(obj, URIRef):
+                    continue
+
+                object_uri = str(obj)
+                self._upsert_node(
+                    nodes_by_id,
+                    object_uri,
+                    self._labels_for_uri(object_uri),
+                    {"uri": object_uri, "provenance": self.get_provenance()},
                 )
-
-        chain_rows = cast(RelatedEntities, data.get("related_entities", {})).get(
-            "chains", []
-        )
-        for row in chain_rows:
-            chain_uri = row.get("chain")
-            narrator_uri = row.get("narrator")
-            if not chain_uri or not narrator_uri:
-                continue
-            if chain_uri not in node_index or narrator_uri not in node_index:
-                continue
-
-            sequence_no = None
-            segment_uri = row.get("segment")
-            if segment_uri:
-                segment_ref = URIRef(segment_uri)
-                sequence_no = self._first_literal_value(
-                    graph, segment_ref, sh.sequenceNo
+                self._append_relationship(
+                    relationships,
+                    relationship_keys,
+                    self._relationship_type(str(predicate)),
+                    subject_uri,
+                    object_uri,
                 )
+                if object_uri not in visited:
+                    pending.append(object_uri)
 
-            relationship = self._relationship(
-                seen,
-                "CONTAINS_NARRATOR",
-                chain_uri,
-                narrator_uri,
-                {
-                    "segment_uri": segment_uri,
-                    "sequence_no": sequence_no,
-                },
-            )
-            relationships.append(relationship)
-
-        return [relationship for relationship in relationships if relationship]
-
-    def _hadith_scope(self, data: FetchedPayload) -> set[str]:
-        hadith_rows = cast(HadithPage, data.get("hadiths", []))
-        return {
-            hadith_uri
-            for row in hadith_rows
-            for hadith_uri in [row.get("hadith")]
-            if isinstance(hadith_uri, str)
-        }
-
-    def _is_hadith_subject(self, graph: Graph, subject: URIRef) -> bool:
-        sh = Namespace(self.ontology_prefix)
-        return any(
-            rdf_type == sh.Hadith for rdf_type in graph.objects(subject, RDF.type)
-        )
-
-    def _relationship(
+    def _apply_graph_literal(
         self,
-        seen: set[tuple[str, str, str]],
+        nodes_by_id: dict[str, GraphNode],
+        node_id: str,
+        predicate_uri: str,
+        value: Literal,
+    ) -> None:
+        predicate_name = self._local_id(predicate_uri)
+        literal_value = str(value)
+        properties = cast(dict[str, object], nodes_by_id[node_id]["properties"])
+        if predicate_name == "name":
+            properties["name"] = literal_value
+            if value.language == "en":
+                properties["english_name"] = literal_value
+            elif value.language == "ar":
+                properties["arabic_name"] = literal_value
+            else:
+                name_by_language = cast(
+                    dict[str, str], properties.setdefault("name_by_language", {})
+                )
+                name_by_language[value.language or "und"] = literal_value
+            return
+        properties[predicate_name] = literal_value
+
+    def _upsert_node(
+        self,
+        nodes_by_id: dict[str, GraphNode],
+        node_id: str,
+        labels: list[str],
+        properties: dict[str, object],
+    ) -> None:
+        existing = nodes_by_id.get(node_id)
+        if existing is None:
+            nodes_by_id[node_id] = {
+                "id": node_id,
+                "labels": list(dict.fromkeys(labels)),
+                "properties": dict(properties),
+            }
+            return
+
+        current_labels = cast(list[str], existing["labels"])
+        existing["labels"] = list(dict.fromkeys([*current_labels, *labels]))
+        current_properties = cast(dict[str, object], existing["properties"])
+        for key, value in properties.items():
+            if value in (None, "", [], {}):
+                continue
+            if key not in current_properties:
+                current_properties[key] = value
+            elif isinstance(current_properties[key], dict) and isinstance(value, dict):
+                cast(dict[str, object], current_properties[key]).update(value)
+            else:
+                current_properties[key] = value
+
+    def _append_relationship(
+        self,
+        relationships: list[GraphRelationship],
+        relationship_keys: set[tuple[str, str, str, str]],
         rel_type: str,
         start_node: str,
         end_node: str,
         properties: dict[str, object] | None = None,
-    ) -> GraphRelationship:
-        key = (rel_type, start_node, end_node)
-        if key in seen:
-            return {}
-        seen.add(key)
-        return {
-            "type": rel_type,
-            "start_node": start_node,
-            "end_node": end_node,
-            "properties": {
-                k: v for k, v in (properties or {}).items() if v is not None
-            },
+    ) -> None:
+        normalized_properties = {
+            key: value
+            for key, value in (properties or {}).items()
+            if value not in (None, "", [], {})
         }
+        dedupe_key = (
+            rel_type,
+            start_node,
+            end_node,
+            json.dumps(normalized_properties, sort_keys=True, ensure_ascii=False),
+        )
+        if dedupe_key in relationship_keys:
+            return
+        relationship_keys.add(dedupe_key)
+        relationships.append(
+            {
+                "type": rel_type,
+                "start_node": start_node,
+                "end_node": end_node,
+                "properties": normalized_properties,
+            }
+        )
 
-    def _collection_uri_for_hadith(self, graph: Graph, hadith: URIRef) -> str | None:
-        sh = Namespace(self.ontology_prefix)
-        for chapter in graph.objects(hadith, sh.isPartOfChapter):
-            if not isinstance(chapter, URIRef):
-                continue
-            for book in graph.objects(chapter, sh.isPartOfBook):
-                if not isinstance(book, URIRef):
-                    continue
-                for collection in graph.objects(book, sh.isPartOfCollection):
-                    if isinstance(collection, URIRef):
-                        return str(collection)
-        return None
-
-    def _resource_specs(self) -> dict[URIRef, ResourceSpec]:
-        sh = Namespace(self.ontology_prefix)
-        return {
-            sh.Hadith: ResourceSpec(labels=("Hadith",), kind="hadith"),
-            sh.Narrator: ResourceSpec(labels=("Person", "Narrator"), kind="narrator"),
-            sh.HadithNarrator: ResourceSpec(
-                labels=("Person", "Narrator"),
-                kind="narrator",
-            ),
-            sh.Topic: ResourceSpec(labels=("Concept",), kind="topic"),
-            sh.HadithCollection: ResourceSpec(
-                labels=("HadithCollection",),
-                kind="collection",
-            ),
-            sh.HadithBook: ResourceSpec(labels=("HadithBook",), kind="book"),
-            sh.NarratorChain: ResourceSpec(
-                labels=("NarratorChain",),
-                kind="chain",
-            ),
-        }
-
-    def _resource_spec_for_subject(
+    def _apply_localized_property(
         self,
-        graph: Graph,
-        subject: URIRef,
-    ) -> ResourceSpec | None:
-        for rdf_type in graph.objects(subject, RDF.type):
-            if not isinstance(rdf_type, URIRef):
-                continue
-            spec = self._resource_specs().get(rdf_type)
-            if spec is not None:
-                return spec
-        return None
-
-    def _map_node_properties(
-        self,
-        graph: Graph,
-        subject: URIRef,
-        kind: str,
-    ) -> dict[str, object]:
-        sh = Namespace(self.ontology_prefix)
-        text_map = self._language_map(graph, subject, sh.fullHadithText)
-        name_map = self._language_map(graph, subject, sh.name)
-        label_map = self._language_map(graph, subject, sh.label)
-        properties: dict[str, object] = {
-            "uri": str(subject),
-            "source_iri": str(subject),
-        }
-
-        if kind == "hadith":
-            best_text = self._best_text_value(text_map)
-            properties.update(
-                {
-                    "hadith_id": self._local_name(subject),
-                    "hadithID": self._local_name(subject),
-                    "text": best_text,
-                    "arabic_text": text_map.get("ar"),
-                    "arabicText": text_map.get("ar"),
-                    "english_text": text_map.get("en"),
-                    "englishText": text_map.get("en"),
-                    "urdu_text": text_map.get("ur"),
-                    "urduText": text_map.get("ur"),
-                    "text_by_language": text_map or None,
-                    "grade": self._first_literal_value(graph, subject, sh.hadithGrade),
-                    "reference_number": self._first_literal_value(
-                        graph,
-                        subject,
-                        sh.hadithReferenceNo,
-                    ),
-                    "hadith_url": self._first_literal_value(
-                        graph, subject, sh.hadithURL
-                    ),
-                }
-            )
-        elif kind == "narrator":
-            popular_name = self._language_map(graph, subject, sh.popularName)
-            properties.update(
-                {
-                    "narrator_id": self._first_literal_value(
-                        graph, subject, sh.narratorID
-                    )
-                    or self._local_name(subject),
-                    "name": self._best_text_value(name_map)
-                    or self._best_text_value(popular_name),
-                    "arabic_name": name_map.get("ar") or popular_name.get("ar"),
-                    "english_name": name_map.get("en") or popular_name.get("en"),
-                    "urdu_name": name_map.get("ur") or popular_name.get("ur"),
-                    "name_by_language": name_map or popular_name or None,
-                    "popular_name": self._best_text_value(popular_name),
-                    "lineage": self._first_literal_value(graph, subject, sh.lineage),
-                    "kunya": self._first_literal_value(graph, subject, sh.teknonym)
-                    or self._first_literal_value(graph, subject, sh.kunya)
-                    or self._first_literal_value(graph, subject, sh.popularName),
-                    "generation": self._first_literal_value(
-                        graph, subject, sh.generation
-                    ),
-                }
-            )
-        elif kind == "topic":
-            properties.update(
-                {
-                    "label": self._best_text_value(label_map)
-                    or self._best_text_value(name_map),
-                    "arabic_label": label_map.get("ar") or name_map.get("ar"),
-                    "english_label": label_map.get("en") or name_map.get("en"),
-                    "urdu_label": label_map.get("ur") or name_map.get("ur"),
-                    "label_by_language": label_map or name_map or None,
-                }
-            )
-        elif kind == "collection":
-            properties.update(
-                {
-                    "collection_id": self._local_name(subject),
-                    "name": self._best_text_value(name_map),
-                    "arabic_name": name_map.get("ar"),
-                    "english_name": name_map.get("en"),
-                    "urdu_name": name_map.get("ur"),
-                    "name_by_language": name_map or None,
-                }
-            )
-        elif kind == "book":
-            book_number = self._first_literal_value(
-                graph, subject, sh.hadithBookNo
-            ) or self._first_literal_value(graph, subject, sh.sequenceNo)
-            book_name = self._best_text_value(name_map)
-            properties.update(
-                {
-                    "book_number": book_number,
-                    "bookNumber": book_number,
-                    "book_name": book_name,
-                    "bookName": book_name,
-                    "arabic_name": name_map.get("ar"),
-                    "english_name": name_map.get("en"),
-                    "urdu_name": name_map.get("ur"),
-                    "name_by_language": name_map or None,
-                }
-            )
-        elif kind == "chain":
-            chain_id = self._first_literal_value(
-                graph, subject, sh.chainID
-            ) or self._local_name(subject)
-            properties.update(
-                {
-                    "chain_id": chain_id,
-                    "chainID": chain_id,
-                }
-            )
-
-        return {key: value for key, value in properties.items() if value is not None}
-
-    def _extract_source_properties(
-        self,
-        graph: Graph,
-        subject: URIRef,
-    ) -> dict[str, object]:
-        properties: dict[str, object] = {}
-        multi_value_properties: defaultdict[str, list[object]] = defaultdict(list)
-
-        for predicate, obj in graph.predicate_objects(subject):
-            key = self._normalize_term(predicate)
-            value = self._object_value(obj)
-            if value is None:
-                continue
-            multi_value_properties[key].append(value)
-
-        for key, values in multi_value_properties.items():
-            unique_values: list[object] = []
-            for value in values:
-                if value not in unique_values:
-                    unique_values.append(value)
-            properties[key] = (
-                unique_values[0] if len(unique_values) == 1 else unique_values
-            )
-
-        return properties
-
-    def _language_map(
-        self,
-        graph: Graph,
-        subject: URIRef,
-        predicate: URIRef,
-    ) -> dict[str, str]:
-        values: dict[str, str] = {}
-        for obj in graph.objects(subject, predicate):
-            if not isinstance(obj, Literal):
-                continue
-            cleaned_value, language = self._normalized_literal_parts(obj)
-            if cleaned_value is None:
-                continue
-            values[language] = cleaned_value
-        return values
-
-    def _best_text_value(self, language_map: dict[str, str]) -> str | None:
-        for language in ("en", "ar", "ur", "und"):
-            value = language_map.get(language)
-            if value:
-                return value
-        return next(iter(language_map.values()), None)
-
-    def _first_literal_value(
-        self,
-        graph: Graph,
-        subject: URIRef,
-        predicate: URIRef,
-    ) -> str | None:
-        for obj in graph.objects(subject, predicate):
-            if isinstance(obj, Literal):
-                value, _language = self._normalized_literal_parts(obj)
-                return value
-        return None
-
-    def _normalize_term(self, term: object) -> str:
-        if not isinstance(term, URIRef):
-            return self._snake_case(str(term))
-        term_value = str(term)
-        if term_value.startswith(self.ontology_prefix):
-            local_name = term_value.removeprefix(self.ontology_prefix)
-            return f"sh_{self._snake_case(local_name)}"
-        if term_value.startswith(str(RDF)):
-            local_name = term_value.removeprefix(str(RDF))
-            return f"rdf_{self._snake_case(local_name)}"
-        namespace_manager = Graph().namespace_manager
-        namespace_manager.bind("sh", Namespace(self.ontology_prefix))
-        namespace_manager.bind("rdf", RDF)
-
-        try:
-            prefix, _namespace, local_name = namespace_manager.compute_qname(term)
-            qname = f"{prefix}_{local_name}" if prefix else local_name
-        except Exception:
-            qname = str(term)
-
-        return self._snake_case(qname)
-
-    def _object_value(self, obj: object) -> object | None:
-        if isinstance(obj, Literal):
-            cleaned, _language = self._normalized_literal_parts(obj)
-            return cleaned
-        if isinstance(obj, URIRef):
-            return str(obj)
-        return None
-
-    def _normalized_literal_parts(self, literal: Literal) -> tuple[str | None, str]:
-        raw_value = str(literal)
-        text, parsed_language = self._split_language_value(raw_value)
-        cleaned_text = self._clean_text(text)
-        language = (literal.language or parsed_language or "und").lower()
-        return cleaned_text, language
-
-    def _literal_from_value(self, value: str) -> Literal:
-        text, language = self._split_language_value(value)
-        return Literal(text, lang=language) if language else Literal(text)
-
-    def _split_language_value(self, value: str) -> tuple[str, str | None]:
-        if "@" not in value:
-            return value, None
-
-        text, language = value.rsplit("@", 1)
-        normalized_language = language.strip().lower()
-        if normalized_language in {"ar", "en", "ur"}:
-            return text, normalized_language
-        return value, None
-
-    def _clean_text(self, value: str | None) -> str | None:
+        properties: dict[str, object],
+        base_key: str,
+        raw_value: str | None,
+        *,
+        english_key: str,
+        arabic_key: str,
+    ) -> None:
+        value, language = self._split_lang_value(raw_value)
         if value is None:
-            return None
-        normalized = value.strip()
-        if not normalized or normalized == "0":
-            return None
-        return normalized
+            return
+        properties[base_key] = value
+        if language == "en":
+            properties[english_key] = value
+        elif language == "ar":
+            properties[arabic_key] = value
 
-    def _local_name(self, resource: URIRef) -> str:
-        namespace_manager = Graph().namespace_manager
-        namespace_manager.bind("sh", Namespace(self.ontology_prefix))
-        try:
-            _prefix, _namespace, local_name = namespace_manager.compute_qname(resource)
-            return local_name
-        except Exception:
-            return str(resource).rstrip("/").rsplit("/", 1)[-1]
+    def _split_lang_value(self, value: str | None) -> tuple[str | None, str | None]:
+        if not value:
+            return None, None
+        match = re.match(r"^(.*)@([A-Za-z-]+)$", value, flags=re.DOTALL)
+        if match is None:
+            return value, None
+        return match.group(1), match.group(2).lower()
 
-    def _snake_case(self, value: str) -> str:
-        characters: list[str] = []
-        previous_was_lower = False
-        for character in value:
-            if character.isupper() and previous_was_lower:
-                characters.append("_")
-            if character in {":", "-", ".", " ", "/", "#"}:
-                characters.append("_")
-                previous_was_lower = False
-                continue
-            characters.append(character.lower())
-            previous_was_lower = character.isalpha() and character.islower()
-        normalized = "".join(characters)
-        while "__" in normalized:
-            normalized = normalized.replace("__", "_")
-        return normalized.strip("_")
+    def _local_id(self, value: str) -> str:
+        if value.startswith(self.ontology_prefix):
+            return value[len(self.ontology_prefix) :]
+        if "#" in value:
+            return value.rsplit("#", 1)[1]
+        return value.rstrip("/").rsplit("/", 1)[-1]
+
+    def _labels_for_uri(self, uri: str) -> list[str]:
+        local_id = self._local_id(uri).lower()
+        if local_id.startswith("chapter-"):
+            return ["HadithChapter"]
+        if local_id.startswith("book-"):
+            return ["HadithBook"]
+        if local_id.startswith("collection-"):
+            return ["HadithCollection"]
+        return []
+
+    def _class_label(self, class_uri: str) -> str:
+        local_id = self._local_id(class_uri)
+        return re.sub(r"[^A-Za-z0-9]+", "", local_id) or "Entity"
+
+    def _relationship_type(self, predicate_uri: str) -> str:
+        local_id = self._local_id(predicate_uri)
+        normalized = re.sub(r"(?<!^)(?=[A-Z])", "_", local_id).upper()
+        normalized = re.sub(r"[^A-Z0-9_]+", "_", normalized)
+        return normalized.strip("_") or "RELATED_TO"
+
+    @staticmethod
+    def _run_batch(
+        tx: object,
+        query: LiteralString,
+        rows: list[dict[str, object]],
+    ) -> None:
+        _ = cast(_Neo4jTransaction, tx).run(query, rows=rows)
+
+    def _execute_batch(
+        self,
+        session: object,
+        query: LiteralString,
+        rows: list[dict[str, object]],
+    ) -> None:
+        execute_write = getattr(session, "execute_write", None)
+        if callable(execute_write):
+            _ = execute_write(self._run_batch, query, rows)
+            return
+        _ = cast(_Neo4jTransaction, session).run(query, rows=rows)
 
     def _paginate_records(self, query: str, *, page_size: int) -> list[EntityRecord]:
         records: list[EntityRecord] = []
@@ -1054,27 +912,6 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
             offset += page_size
 
         return records
-
-    def _normalize_hadith_page(self, rows: SparqlBindings) -> HadithPage:
-        page: HadithPage = []
-
-        for row in rows:
-            types_value = self._binding_value(row, "types")
-            page.append(
-                {
-                    "hadith": row["hadith"]["value"],
-                    "text": self._binding_value(row, "text"),
-                    "reference_no": self._binding_value(row, "reference_no"),
-                    "grade": self._binding_value(row, "grade"),
-                    "hadith_url": self._binding_value(row, "hadith_url"),
-                    "types": types_value.split("|") if types_value else [],
-                }
-            )
-
-        return page
-
-    def _normalize_bindings(self, rows: SparqlBindings) -> list[EntityRecord]:
-        return [{key: value["value"] for key, value in row.items()} for row in rows]
 
     def _fetch_hadith_uris(
         self,
@@ -1100,31 +937,51 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         """
         return [row["hadith"]["value"] for row in self._run_select(query)]
 
+    def _normalize_hadith_page(self, rows: SparqlBindings) -> HadithPage:
+        page: HadithPage = []
+
+        for row in rows:
+            types_value = self._binding_value(row, "types")
+            page.append(
+                {
+                    "hadith": row["hadith"]["value"],
+                    "text": self._binding_value(row, "text"),
+                    "reference_no": self._binding_value(row, "reference_no"),
+                    "grade": self._binding_value(row, "grade"),
+                    "hadith_url": self._binding_value(row, "hadith_url"),
+                    "types": types_value.split("|") if types_value else [],
+                }
+            )
+
+        return page
+
+    def _normalize_bindings(self, rows: SparqlBindings) -> list[EntityRecord]:
+        return [{key: value["value"] for key, value in row.items()} for row in rows]
+
     def _run_select(self, query: str) -> SparqlBindings:
         last_error: Exception | None = None
 
         for attempt in range(1, self.max_retries + 1):
             try:
                 if SparqlClient is not None and sparql_json is not None:
-                    wrapper = SparqlClient(self.endpoint_url)
-                    wrapper.setTimeout(self.timeout)
-                    wrapper.setReturnFormat(sparql_json)
-                    wrapper.setMethod("POST")
-                    wrapper.setQuery(query)
-                    result = wrapper.queryAndConvert()
-                    payload = cast(dict[str, object], result)
-                    results = cast(dict[str, object], payload.get("results", {}))
-                    bindings = results.get("bindings", [])
-                    if not isinstance(bindings, list):
-                        return []
-                    return cast(SparqlBindings, bindings)
+                    try:
+                        wrapper = SparqlClient(self.endpoint_url)
+                        wrapper.setTimeout(self.timeout)
+                        wrapper.setReturnFormat(sparql_json)
+                        wrapper.setMethod("POST")
+                        wrapper.setQuery(query)
+                        result = wrapper.queryAndConvert()
+                        payload = cast(dict[str, object], result)
+                        results = cast(dict[str, object], payload.get("results", {}))
+                        bindings = results.get("bindings", [])
+                        if isinstance(bindings, list):
+                            return cast(SparqlBindings, bindings)
+                    except Exception:
+                        pass
 
                 response = self.session.post(
                     self.endpoint_url,
-                    data={
-                        "query": query,
-                        "format": "application/sparql-results+json",
-                    },
+                    data={"query": query, "format": "application/sparql-results+json"},
                     headers={"Accept": "application/sparql-results+json"},
                     timeout=self.timeout,
                 )
@@ -1135,7 +992,7 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
                 if not isinstance(bindings, list):
                     return []
                 return cast(SparqlBindings, bindings)
-            except Exception as exc:  # pragma: no cover - exercised by integration.
+            except Exception as exc:  # pragma: no cover - network path.
                 last_error = exc
                 if attempt == self.max_retries:
                     break
@@ -1148,19 +1005,24 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
 
         for attempt in range(1, self.max_retries + 1):
             try:
+                data: str | None = None
                 if SparqlClient is not None and sparql_turtle is not None:
-                    wrapper = SparqlClient(self.endpoint_url)
-                    wrapper.setTimeout(self.timeout)
-                    wrapper.setReturnFormat(sparql_turtle)
-                    wrapper.setMethod("POST")
-                    wrapper.setQuery(query)
-                    result = wrapper.query().convert()
-                    data = (
-                        result.decode("utf-8")
-                        if isinstance(result, bytes)
-                        else str(result)
-                    )
-                else:
+                    try:
+                        wrapper = SparqlClient(self.endpoint_url)
+                        wrapper.setTimeout(self.timeout)
+                        wrapper.setReturnFormat(sparql_turtle)
+                        wrapper.setMethod("POST")
+                        wrapper.setQuery(query)
+                        result = wrapper.query().convert()
+                        data = (
+                            result.decode("utf-8")
+                            if isinstance(result, bytes)
+                            else str(result)
+                        )
+                    except Exception:
+                        data = None
+
+                if data is None:
                     response = self.session.post(
                         self.endpoint_url,
                         data={"query": query, "format": "text/turtle"},
@@ -1171,9 +1033,9 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
                     data = response.text
 
                 graph = Graph()
-                graph.parse(data=data, format="turtle")
+                _ = graph.parse(data=data, format="turtle")
                 return graph
-            except Exception as exc:  # pragma: no cover - exercised by integration.
+            except Exception as exc:  # pragma: no cover - network path.
                 last_error = exc
                 if attempt == self.max_retries:
                     break
@@ -1208,8 +1070,6 @@ class SemanticHadithAdapter(BaseAdapter[FetchedPayload, TransformedGraph]):
         return [items[index : index + size] for index in range(0, len(items), size)]
 
     def close(self) -> None:
-        """Close the fallback HTTP session."""
-
         self.session.close()
 
     def __enter__(self) -> SemanticHadithAdapter:

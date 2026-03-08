@@ -115,7 +115,7 @@
   - Store reference context (quote, mention type)
   - Evidence: >90% accuracy on validation set
 
-- [ ] **T3.3**: Validate cross-reference integrity
+- [x] **T3.3**: Validate cross-reference integrity
   - All referenced verses exist in graph
   - No broken links
   - Evidence: Validation script passes

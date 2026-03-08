@@ -2,190 +2,138 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import json
 from typing import cast
 
-from rdflib import Graph, Literal, Namespace, URIRef
-from rdflib.namespace import RDF
+import pytest
 
-from src.adapters.hadith_semantic import FetchedPayload, SemanticHadithAdapter
+from src.adapters.hadith_semantic import SemanticHadithAdapter, TransformedGraph
 
 
-class StubSemanticHadithAdapter(SemanticHadithAdapter):
+class FakeSession:
     def __init__(self) -> None:
-        super().__init__(endpoint_url="http://example.test/sparql")
-        self.ingestion_date: datetime = datetime(2026, 3, 9, tzinfo=timezone.utc)
-        self._graphs: dict[str, Graph] = self._build_graphs()
+        self.calls: list[tuple[str, list[dict[str, object]]]] = []
 
-    def _build_graphs(self) -> dict[str, Graph]:
-        sh = Namespace(self.ontology_prefix)
-        hadith = URIRef(f"{self.ontology_prefix}ba-1")
-        chapter = URIRef(f"{self.ontology_prefix}chapter-1")
-        book = URIRef(f"{self.ontology_prefix}book-1")
-        collection = URIRef(f"{self.ontology_prefix}collection-1")
+    def __enter__(self) -> FakeSession:
+        return self
 
-        hadith_graph = Graph()
-        hadith_graph.bind("sh", sh)
-        hadith_graph.add((hadith, sh.isPartOfChapter, chapter))
-        hadith_graph.add((chapter, sh.isPartOfBook, book))
+    def __exit__(self, *_args: object) -> None:
+        return None
 
-        book_graph = Graph()
-        book_graph.bind("sh", sh)
-        book_graph.add((book, sh.isPartOfCollection, collection))
-        book_graph.add((collection, RDF.type, sh.HadithCollection))
-        book_graph.add((collection, sh.name, Literal("Sahih al-Bukhari", lang="en")))
-        book_graph.add((collection, sh.name, Literal("صحيح البخاري", lang="ar")))
+    def run(self, query: str, *, rows: list[dict[str, object]]) -> None:
+        self.calls.append((query, rows))
 
-        return {
-            str(hadith): hadith_graph,
-            str(chapter): Graph(),
-            str(book): book_graph,
-            str(collection): Graph(),
+
+class FakeDriver:
+    def __init__(self) -> None:
+        self.session_instance: FakeSession = FakeSession()
+        self.closed: bool = False
+        self.database: str | None = None
+        self.verify_calls: int = 0
+
+    def verify_connectivity(self) -> None:
+        self.verify_calls += 1
+
+    def session(self, *, database: str) -> FakeSession:
+        self.database = database
+        return self.session_instance
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeGraphDatabase:
+    last_driver: FakeDriver | None = None
+    last_auth: tuple[str, str] | None = None
+    last_uri: str | None = None
+
+    @staticmethod
+    def driver(uri: str, *, auth: tuple[str, str]) -> FakeDriver:
+        FakeGraphDatabase.last_uri = uri
+        FakeGraphDatabase.last_auth = auth
+        FakeGraphDatabase.last_driver = FakeDriver()
+        return FakeGraphDatabase.last_driver
+
+
+def build_payload(node_count: int = 2) -> TransformedGraph:
+    nodes = [
+        {
+            'id': f'http://example.test/hadith/{index}',
+            'labels': ['Hadith'],
+            'properties': {
+                'uri': f'http://example.test/hadith/{index}',
+                'hadithID': f'hadith-{index}',
+                'provenance': {'source_url': 'https://example.test'},
+            },
         }
-
-    def fetch_hadith_graph(self, hadith_uri: str) -> Graph:
-        return self._graphs.get(hadith_uri, Graph())
-
-
-def test_transform_builds_property_graph_payload() -> None:
-    adapter = StubSemanticHadithAdapter()
-
-    payload: FetchedPayload = {
-        "hadiths": [
+        for index in range(node_count)
+    ]
+    return cast(TransformedGraph, {
+        'metadata': {'source': 'SemanticHadith-V2'},
+        'nodes': nodes,
+        'relationships': [
             {
-                "hadith": f"{adapter.ontology_prefix}ba-1",
-                "text": "The reward of deeds depends upon the intentions.@en",
-                "reference_no": "1",
-                "grade": "Sahih",
-                "hadith_url": "https://example.test/hadith/1",
-                "types": [],
+                'type': 'HAS_NARRATOR_CHAIN',
+                'start_node': 'http://example.test/hadith/0',
+                'end_node': 'http://example.test/hadith/1',
+                'properties': {'detail': {'sequence_no': '1'}},
             }
         ],
-        "related_entities": {
-            "narrators": [
-                {
-                    "hadith": f"{adapter.ontology_prefix}ba-1",
-                    "chain": f"{adapter.ontology_prefix}chain-1",
-                    "segment": f"{adapter.ontology_prefix}segment-1",
-                    "narrator": f"{adapter.ontology_prefix}narrator-1",
-                    "narrator_id": "N-1",
-                    "name": "Umar ibn al-Khattab@en",
-                    "popular_name": "عمر بن الخطاب@ar",
-                    "lineage": "Qurashi",
-                    "generation": "Companion",
-                }
-            ],
-            "topics": [
-                {
-                    "hadith": f"{adapter.ontology_prefix}ba-1",
-                    "topic": f"{adapter.ontology_prefix}topic-1",
-                    "topic_type": f"{adapter.ontology_prefix}Topic",
-                    "label": "Intentions@en",
-                }
-            ],
-            "chains": [
-                {
-                    "hadith": f"{adapter.ontology_prefix}ba-1",
-                    "chain": f"{adapter.ontology_prefix}chain-1",
-                    "root_segment": f"{adapter.ontology_prefix}segment-1",
-                    "segment": f"{adapter.ontology_prefix}segment-1",
-                    "sequence_no": "1",
-                    "narrator": f"{adapter.ontology_prefix}narrator-1",
-                    "next_segment": "",
-                }
-            ],
-        },
+    })
+
+
+def test_ingest_batches_and_merges_graph_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = SemanticHadithAdapter(endpoint_url='http://example.test/sparql')
+    monkeypatch.setenv('NEO4J_URI', 'bolt://localhost:7687')
+    monkeypatch.setenv('NEO4J_USERNAME', 'neo4j')
+    monkeypatch.setenv('NEO4J_PASSWORD', 'password')
+    monkeypatch.setenv('NEO4J_DATABASE', 'hadith')
+    monkeypatch.setattr('src.adapters.hadith_semantic.GraphDatabase', FakeGraphDatabase)
+
+    result = cast(dict[str, object], adapter.ingest(build_payload(1001)))
+
+    assert result == {
+        'database': 'hadith',
+        'nodes_processed': 1001,
+        'relationships_processed': 1,
+        'node_batches': 2,
+        'relationship_batches': 1,
+    }
+    assert FakeGraphDatabase.last_uri == 'bolt://localhost:7687'
+    assert FakeGraphDatabase.last_auth == ('neo4j', 'password')
+
+    driver = FakeGraphDatabase.last_driver
+    assert driver is not None
+    assert driver.verify_calls == 1
+    assert driver.database == 'hadith'
+    assert driver.closed is True
+    assert len(driver.session_instance.calls) == 3
+
+    first_query, first_rows = driver.session_instance.calls[0]
+    assert "UNWIND $rows AS row" in first_query
+    assert 'MERGE (node:Hadith {uri: row.id})' in first_query
+    assert len(first_rows) == 1000
+    first_properties = cast(dict[str, object], first_rows[0]["properties"])
+    assert json.loads(cast(str, first_properties["provenance"])) == {
+        'source_url': 'https://example.test'
     }
 
-    transformed = adapter.transform(payload)
+    second_query, second_rows = driver.session_instance.calls[1]
+    assert second_query == first_query
+    assert len(second_rows) == 1
 
-    assert adapter.validate(transformed) is True
-    assert transformed["edges"] == transformed["relationships"]
-
-    raw_nodes = cast(list[dict[str, object]], transformed["nodes"])
-    raw_relationships = cast(list[dict[str, object]], transformed["relationships"])
-
-    nodes = {cast(str, node["id"]): node for node in raw_nodes}
-    relationships = {
-        (
-            cast(str, edge["type"]),
-            cast(str, edge["start_node"]),
-            cast(str, edge["end_node"]),
-        ): edge
-        for edge in raw_relationships
-    }
-
-    hadith = nodes[f"{adapter.ontology_prefix}ba-1"]
-    hadith_properties = cast(dict[str, object], hadith["properties"])
-    assert hadith["labels"] == ["Hadith"]
-    assert hadith_properties["hadith_id"] == "ba-1"
-    assert hadith_properties["english_text"] == (
-        "The reward of deeds depends upon the intentions."
-    )
-    assert hadith_properties["text_by_language"] == {
-        "en": "The reward of deeds depends upon the intentions."
-    }
-    hadith_provenance = cast(dict[str, str], hadith_properties["provenance"])
-    hadith_source_properties = cast(
-        dict[str, object], hadith_properties["source_properties"]
-    )
-    assert hadith_provenance["source_url"]
-    assert "sh_hadith_reference_no" in hadith_source_properties
-
-    narrator = nodes[f"{adapter.ontology_prefix}narrator-1"]
-    narrator_properties = cast(dict[str, object], narrator["properties"])
-    assert narrator["labels"] == ["Person", "Narrator"]
-    assert narrator_properties["narrator_id"] == "N-1"
-    assert narrator_properties["name"] == "Umar ibn al-Khattab"
-    assert narrator_properties["arabic_name"] == "عمر بن الخطاب"
-
-    topic = nodes[f"{adapter.ontology_prefix}topic-1"]
-    topic_properties = cast(dict[str, object], topic["properties"])
-    assert topic["labels"] == ["Concept"]
-    assert topic_properties["label"] == "Intentions"
-    assert topic_properties["english_label"] == "Intentions"
-
-    chain = nodes[f"{adapter.ontology_prefix}chain-1"]
-    chain_properties = cast(dict[str, object], chain["properties"])
-    assert chain["labels"] == ["NarratorChain"]
-    assert chain_properties["chain_id"] == "chain-1"
-
-    collection = nodes[f"{adapter.ontology_prefix}collection-1"]
-    collection_properties = cast(dict[str, object], collection["properties"])
-    assert collection["labels"] == ["HadithCollection"]
-    assert collection_properties["collection_id"] == "collection-1"
-    assert collection_properties["english_name"] == "Sahih al-Bukhari"
-    assert collection_properties["arabic_name"] == "صحيح البخاري"
-
-    assert (
-        "HAS_NARRATOR_CHAIN",
-        f"{adapter.ontology_prefix}ba-1",
-        f"{adapter.ontology_prefix}chain-1",
-    ) in relationships
-    contains_narrator = relationships[
-        (
-            "CONTAINS_NARRATOR",
-            f"{adapter.ontology_prefix}chain-1",
-            f"{adapter.ontology_prefix}narrator-1",
-        )
-    ]
-    assert cast(dict[str, object], contains_narrator["properties"]) == {
-        "segment_uri": f"{adapter.ontology_prefix}segment-1",
-        "sequence_no": "1",
-    }
-    assert (
-        "DISCUSSES_TOPIC",
-        f"{adapter.ontology_prefix}ba-1",
-        f"{adapter.ontology_prefix}topic-1",
-    ) in relationships
+    rel_query, rel_rows = driver.session_instance.calls[2]
+    assert 'MERGE (start_node)-[rel:HAS_NARRATOR_CHAIN]->(end_node)' in rel_query
+    rel_properties = cast(dict[str, object], rel_rows[0]["properties"])
+    assert json.loads(cast(str, rel_properties["detail"])) == {"sequence_no": "1"}
 
 
-def test_ingest_remains_unimplemented() -> None:
-    adapter = StubSemanticHadithAdapter()
+def test_ingest_requires_neo4j_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = SemanticHadithAdapter(endpoint_url='http://example.test/sparql')
+    monkeypatch.delenv('NEO4J_URI', raising=False)
+    monkeypatch.delenv('NEO4J_USERNAME', raising=False)
+    monkeypatch.delenv('NEO4J_USER', raising=False)
+    monkeypatch.delenv('NEO4J_PASSWORD', raising=False)
 
-    try:
-        _ = adapter.ingest({"nodes": [], "relationships": [], "metadata": {}})
-    except NotImplementedError as exc:
-        assert "Neo4j ingestion is not implemented yet" in str(exc)
-    else:  # pragma: no cover
-        raise AssertionError("ingest() should remain unimplemented")
+    with pytest.raises(RuntimeError, match='Missing Neo4j connection settings'):
+        _ = adapter.ingest(build_payload())
