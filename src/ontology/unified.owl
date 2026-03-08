@@ -1,0 +1,471 @@
+<?xml version="1.0"?>
+<rdf:RDF
+    xmlns="http://islamic-ontology.org/core#"
+    xml:base="http://islamic-ontology.org/core"
+    xmlns:core="http://islamic-ontology.org/core#"
+    xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+    xmlns:owl="http://www.w3.org/2002/07/owl#"
+    xmlns:xsd="http://www.w3.org/2001/XMLSchema#"
+    xmlns:skos="http://www.w3.org/2004/02/skos/core#"
+    xmlns:sh="http://semantichadith.com/ontology#"
+    xmlns:Quranic="http://quranic-corpus.org/ontology#">
+
+  <owl:Ontology rdf:about="http://islamic-ontology.org/core">
+    <rdfs:label xml:lang="en">Islamic Knowledge Graph Core Ontology</rdfs:label>
+    <rdfs:comment xml:lang="en">Unified OWL 2 DL schema for integrating Quranic Arabic Corpus, SemanticHadith-V2, tafsir_api, and open fiqh corpora into a single Islamic knowledge graph.</rdfs:comment>
+    <rdfs:seeAlso rdf:resource="https://github.com/A-Kamran/SemanticHadith-V2"/>
+    <rdfs:seeAlso rdf:resource="https://github.com/kaisdukes/quranic-corpus"/>
+    <rdfs:seeAlso rdf:resource="https://github.com/spa5k/tafsir_api"/>
+  </owl:Ontology>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Entity">
+    <rdfs:label xml:lang="en">Entity</rdfs:label>
+    <rdfs:comment xml:lang="en">Top-level class for every resource represented in the Islamic knowledge graph.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#TextualSource">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Entity"/>
+    <rdfs:label xml:lang="en">Textual Source</rdfs:label>
+    <rdfs:comment xml:lang="en">Abstract textual evidence source such as Quran verses, hadith reports, tafsir passages, and fiqh rulings.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#QuranVerse">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#TextualSource"/>
+    <rdfs:label xml:lang="en">Quran Verse</rdfs:label>
+    <rdfs:comment xml:lang="en">A Quranic verse identified by surah and ayah number with canonical verse text.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#QuranWord">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Entity"/>
+    <rdfs:label xml:lang="en">Quran Word</rdfs:label>
+    <rdfs:comment xml:lang="en">A tokenized word from the Quranic Arabic Corpus linked to verses and concepts.</rdfs:comment>
+    <skos:exactMatch rdf:resource="http://quranic-corpus.org/ontology#Word"/>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Hadith">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#TextualSource"/>
+    <rdfs:label xml:lang="en">Hadith</rdfs:label>
+    <rdfs:comment xml:lang="en">A prophetic report with identifiers, multilingual text, grading, and transmission metadata.</rdfs:comment>
+    <skos:exactMatch rdf:resource="http://semantichadith.com/ontology#Hadith"/>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#TafsirExegesis">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#TextualSource"/>
+    <rdfs:label xml:lang="en">Tafsir Exegesis</rdfs:label>
+    <rdfs:comment xml:lang="en">An exegetical commentary passage interpreting one or more Quranic verses.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#FiqhRule">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#TextualSource"/>
+    <rdfs:label xml:lang="en">Fiqh Rule</rdfs:label>
+    <rdfs:comment xml:lang="en">A jurisprudential rule or ruling grounded in Quranic and hadith evidence.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Person">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Entity"/>
+    <rdfs:label xml:lang="en">Person</rdfs:label>
+    <rdfs:comment xml:lang="en">A human individual represented in the knowledge graph.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Prophet">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Person"/>
+    <rdfs:label xml:lang="en">Prophet</rdfs:label>
+    <rdfs:comment xml:lang="en">A prophet or messenger recognized in Islamic sources.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Companion">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Person"/>
+    <rdfs:label xml:lang="en">Companion</rdfs:label>
+    <rdfs:comment xml:lang="en">A companion of the Prophet Muhammad represented in biographical or transmission sources.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Narrator">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Person"/>
+    <rdfs:label xml:lang="en">Narrator</rdfs:label>
+    <rdfs:comment xml:lang="en">A transmitter in a hadith chain with naming and generation metadata.</rdfs:comment>
+    <skos:exactMatch rdf:resource="http://semantichadith.com/ontology#Narrator"/>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Scholar">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Person"/>
+    <rdfs:label xml:lang="en">Scholar</rdfs:label>
+    <rdfs:comment xml:lang="en">A scholar contributing to hadith, tafsir, theology, or fiqh traditions.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Author">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Person"/>
+    <rdfs:label xml:lang="en">Author</rdfs:label>
+    <rdfs:comment xml:lang="en">An author responsible for a textual work or compilation.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Concept">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Entity"/>
+    <rdfs:label xml:lang="en">Concept</rdfs:label>
+    <rdfs:comment xml:lang="en">An abstract topic, theme, or category used to organize Islamic knowledge.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#TheologicalConcept">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Concept"/>
+    <rdfs:label xml:lang="en">Theological Concept</rdfs:label>
+    <rdfs:comment xml:lang="en">A concept concerning creed, belief, divinity, prophecy, or eschatology.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#LegalConcept">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Concept"/>
+    <rdfs:label xml:lang="en">Legal Concept</rdfs:label>
+    <rdfs:comment xml:lang="en">A concept concerning law, rulings, obligations, permissions, or prohibitions.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#EthicalConcept">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Concept"/>
+    <rdfs:label xml:lang="en">Ethical Concept</rdfs:label>
+    <rdfs:comment xml:lang="en">A concept concerning virtue, vice, character, and moral conduct.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#OntologyConcept">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Concept"/>
+    <rdfs:label xml:lang="en">Ontology Concept</rdfs:label>
+    <rdfs:comment xml:lang="en">A normalized concept imported from an external Islamic ontology or semantic source.</rdfs:comment>
+    <skos:exactMatch rdf:resource="http://quranic-corpus.org/ontology#Concept"/>
+    <skos:exactMatch rdf:resource="http://semantichadith.com/ontology#Topic"/>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Location">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Entity"/>
+    <rdfs:label xml:lang="en">Location</rdfs:label>
+    <rdfs:comment xml:lang="en">A geographic or spatial place represented in the knowledge graph.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#HistoricalLocation">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Location"/>
+    <rdfs:label xml:lang="en">Historical Location</rdfs:label>
+    <rdfs:comment xml:lang="en">A location of historical significance with optional geospatial coordinates.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Organization">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Entity"/>
+    <rdfs:label xml:lang="en">Organization</rdfs:label>
+    <rdfs:comment xml:lang="en">A structured collective, collection, school, or textual grouping.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#HadithCollection">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Organization"/>
+    <rdfs:label xml:lang="en">Hadith Collection</rdfs:label>
+    <rdfs:comment xml:lang="en">A named hadith collection such as Sahih al-Bukhari or Sahih Muslim.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#HadithBook">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Organization"/>
+    <rdfs:label xml:lang="en">Hadith Book</rdfs:label>
+    <rdfs:comment xml:lang="en">A book-level division within a hadith collection.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#HadithChapter">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Organization"/>
+    <rdfs:label xml:lang="en">Hadith Chapter</rdfs:label>
+    <rdfs:comment xml:lang="en">A chapter-level division within a hadith book.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#NarratorChain">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Organization"/>
+    <rdfs:label xml:lang="en">Narrator Chain</rdfs:label>
+    <rdfs:comment xml:lang="en">An isnad chain representing ordered transmission links for a hadith.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#Madhhab">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Organization"/>
+    <rdfs:label xml:lang="en">Madhhab</rdfs:label>
+    <rdfs:comment xml:lang="en">A legal school or jurisprudential tradition.</rdfs:comment>
+  </owl:Class>
+
+  <owl:Class rdf:about="http://islamic-ontology.org/core#FiqhBook">
+    <rdfs:subClassOf rdf:resource="http://islamic-ontology.org/core#Organization"/>
+    <rdfs:label xml:lang="en">Fiqh Book</rdfs:label>
+    <rdfs:comment xml:lang="en">A jurisprudential work containing legal rulings, discussions, or codified doctrine.</rdfs:comment>
+  </owl:Class>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#REFERENCES">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:label xml:lang="en">references</rdfs:label>
+    <rdfs:comment xml:lang="en">Links a hadith to a Quran verse that it cites, quotes, or alludes to.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#IS_REFERENCED_BY"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#IS_REFERENCED_BY">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:label xml:lang="en">is referenced by</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of REFERENCES from Quran verses back to hadith reports.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#INTERPRETS">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#TafsirExegesis"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:label xml:lang="en">interprets</rdfs:label>
+    <rdfs:comment xml:lang="en">Links an exegetical passage to the verse it explains.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#IS_INTERPRETED_BY"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#IS_INTERPRETED_BY">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#TafsirExegesis"/>
+    <rdfs:label xml:lang="en">is interpreted by</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of INTERPRETS from Quran verses to tafsir passages.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#DERIVED_FROM">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#FiqhRule"/>
+    <rdfs:range>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#QuranVerse"/>
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#Hadith"/>
+        </owl:unionOf>
+      </owl:Class>
+    </rdfs:range>
+    <rdfs:label xml:lang="en">derived from</rdfs:label>
+    <rdfs:comment xml:lang="en">Links a fiqh rule to its underlying Quranic or hadith evidence.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#IS_SOURCE_FOR_RULE"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#IS_SOURCE_FOR_RULE">
+    <rdfs:domain>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#QuranVerse"/>
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#Hadith"/>
+        </owl:unionOf>
+      </owl:Class>
+    </rdfs:domain>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#FiqhRule"/>
+    <rdfs:label xml:lang="en">is source for rule</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of DERIVED_FROM from textual evidence to fiqh rules.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#HAS_NARRATOR_CHAIN">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#NarratorChain"/>
+    <rdfs:label xml:lang="en">has narrator chain</rdfs:label>
+    <rdfs:comment xml:lang="en">Connects a hadith to the isnad chain transmitting it.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#IS_CHAIN_FOR"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#IS_CHAIN_FOR">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#NarratorChain"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:label xml:lang="en">is chain for</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of HAS_NARRATOR_CHAIN from a chain back to the hadith it supports.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#CONTAINS_NARRATOR">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#NarratorChain"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:label xml:lang="en">contains narrator</rdfs:label>
+    <rdfs:comment xml:lang="en">Associates a narrator chain with the narrators who appear in it.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#PART_OF_CHAIN"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#PART_OF_CHAIN">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#NarratorChain"/>
+    <rdfs:label xml:lang="en">part of chain</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of CONTAINS_NARRATOR from narrators to chains.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#TRANSMITTED_TO">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:label xml:lang="en">transmitted to</rdfs:label>
+    <rdfs:comment xml:lang="en">Represents direct narrator-to-narrator transmission within an isnad chain.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#RECEIVED_FROM"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#RECEIVED_FROM">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:label xml:lang="en">received from</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of TRANSMITTED_TO from a narrator back to their source narrator.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#MENTIONS_CONCEPT">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#QuranWord"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#Concept"/>
+    <rdfs:label xml:lang="en">mentions concept</rdfs:label>
+    <rdfs:comment xml:lang="en">Links a Quran word token to a normalized concept it expresses or evokes.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#IS_MENTIONED_BY_WORD"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#IS_MENTIONED_BY_WORD">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Concept"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#QuranWord"/>
+    <rdfs:label xml:lang="en">is mentioned by word</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of MENTIONS_CONCEPT from concepts back to Quran word tokens.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#CONTAINS_WORD">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#QuranWord"/>
+    <rdfs:label xml:lang="en">contains word</rdfs:label>
+    <rdfs:comment xml:lang="en">Links a Quran verse to the word tokens that compose it.</rdfs:comment>
+    <owl:inverseOf rdf:resource="http://islamic-ontology.org/core#PART_OF_VERSE"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://islamic-ontology.org/core#PART_OF_VERSE">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#QuranWord"/>
+    <rdfs:range rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:label xml:lang="en">part of verse</rdfs:label>
+    <rdfs:comment xml:lang="en">Inverse of CONTAINS_WORD from a Quran word back to its verse.</rdfs:comment>
+  </owl:ObjectProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#surah">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#positiveInteger"/>
+    <rdfs:label xml:lang="en">surah</rdfs:label>
+    <rdfs:comment xml:lang="en">Surah number for a Quran verse.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#ayah">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#QuranVerse"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#positiveInteger"/>
+    <rdfs:label xml:lang="en">ayah</rdfs:label>
+    <rdfs:comment xml:lang="en">Ayah number for a Quran verse.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#text">
+    <rdfs:domain>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#QuranVerse"/>
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#TafsirExegesis"/>
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#FiqhRule"/>
+        </owl:unionOf>
+      </owl:Class>
+    </rdfs:domain>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">text</rdfs:label>
+    <rdfs:comment xml:lang="en">Primary text content for a textual source where a more specific language field is not required.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#hadithID">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">hadith ID</rdfs:label>
+    <rdfs:comment xml:lang="en">Stable identifier for a hadith report in its source collection.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#arabicText">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">Arabic text</rdfs:label>
+    <rdfs:comment xml:lang="en">Arabic wording of a hadith report.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#englishText">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">English text</rdfs:label>
+    <rdfs:comment xml:lang="en">English translation or rendering of a hadith report.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#grade">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Hadith"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">grade</rdfs:label>
+    <rdfs:comment xml:lang="en">Scholarly grading or authenticity status assigned to a hadith.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#name">
+    <rdfs:domain>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#Narrator"/>
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#HistoricalLocation"/>
+          <rdf:Description rdf:about="http://islamic-ontology.org/core#HadithCollection"/>
+        </owl:unionOf>
+      </owl:Class>
+    </rdfs:domain>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">name</rdfs:label>
+    <rdfs:comment xml:lang="en">Human-readable name used for people, locations, or collections.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#kunya">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">kunya</rdfs:label>
+    <rdfs:comment xml:lang="en">Honorific or teknonym associated with a narrator.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#generation">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#Narrator"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">generation</rdfs:label>
+    <rdfs:comment xml:lang="en">Biographical generation classification for a narrator, such as companion or tabi'i.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#latitude">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#HistoricalLocation"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#decimal"/>
+    <rdfs:label xml:lang="en">latitude</rdfs:label>
+    <rdfs:comment xml:lang="en">Latitude coordinate for a historical location.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#longitude">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#HistoricalLocation"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#decimal"/>
+    <rdfs:label xml:lang="en">longitude</rdfs:label>
+    <rdfs:comment xml:lang="en">Longitude coordinate for a historical location.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#totalHadiths">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#HadithCollection"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#nonNegativeInteger"/>
+    <rdfs:label xml:lang="en">total hadiths</rdfs:label>
+    <rdfs:comment xml:lang="en">Total number of hadith reports associated with a collection.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#bookNumber">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#HadithBook"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#positiveInteger"/>
+    <rdfs:label xml:lang="en">book number</rdfs:label>
+    <rdfs:comment xml:lang="en">Numeric order of a book within a hadith collection.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#bookName">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#HadithBook"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">book name</rdfs:label>
+    <rdfs:comment xml:lang="en">Title of a hadith book division.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#chapterNumber">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#HadithChapter"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#positiveInteger"/>
+    <rdfs:label xml:lang="en">chapter number</rdfs:label>
+    <rdfs:comment xml:lang="en">Numeric order of a chapter within a hadith book.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#chapterName">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#HadithChapter"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">chapter name</rdfs:label>
+    <rdfs:comment xml:lang="en">Title of a hadith chapter division.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#chainID">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#NarratorChain"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    <rdfs:label xml:lang="en">chain ID</rdfs:label>
+    <rdfs:comment xml:lang="en">Stable identifier for a narrator chain.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+  <owl:DatatypeProperty rdf:about="http://islamic-ontology.org/core#depth">
+    <rdfs:domain rdf:resource="http://islamic-ontology.org/core#NarratorChain"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#nonNegativeInteger"/>
+    <rdfs:label xml:lang="en">depth</rdfs:label>
+    <rdfs:comment xml:lang="en">Number of narrators in a narrator chain.</rdfs:comment>
+  </owl:DatatypeProperty>
+
+</rdf:RDF>
